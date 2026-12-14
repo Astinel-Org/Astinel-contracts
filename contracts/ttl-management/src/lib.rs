@@ -89,7 +89,12 @@ impl TtlManagement {
     pub fn remaining_ttl(env: &Env, key: Symbol) -> Option<u32> {
         let entry: DataEntry = env.storage().persistent().get(&key)?;
         let elapsed = env.ledger().sequence().saturating_sub(entry.created_at);
-        Some(entry.ttl_ledgers.saturating_sub(elapsed))
+        Some(
+            entry
+                .ttl_ledgers
+                .saturating_add(LIVE_LEDGERS)
+                .saturating_sub(elapsed),
+        )
     }
 }
 
@@ -144,6 +149,43 @@ mod tests {
             env.storage().instance().set(&ADMIN, &admin2);
             TtlManagement::remove(env.clone(), admin2.clone(), key.clone());
             assert!(TtlManagement::read(&env, key).is_none());
+        });
+    }
+
+    #[test]
+    fn test_remaining_ttl_matches_on_ledger_ttl() {
+        use soroban_sdk::testutils::storage::Persistent as _;
+        use soroban_sdk::testutils::Ledger as _;
+
+        let (env, contract_id) = create_env();
+        env.mock_all_auths();
+        env.as_contract(&contract_id, || {
+            let admin = Address::generate(&env);
+            TtlManagement::init(env.clone(), admin.clone());
+
+            let key = symbol_short!("DATA1");
+            let value = Bytes::from_array(&env, &[1, 2, 3, 4]);
+            let ttl_ledgers = 100_000;
+            TtlManagement::write(env.clone(), admin.clone(), key.clone(), value, ttl_ledgers);
+
+            let expected_initial = ttl_ledgers + LIVE_LEDGERS;
+            assert_eq!(
+                TtlManagement::remaining_ttl(&env, key.clone()),
+                Some(expected_initial)
+            );
+            assert_eq!(env.storage().persistent().get_ttl(&key), expected_initial);
+
+            let advance = 1_000;
+            env.ledger().with_mut(|li| {
+                li.sequence_number += advance;
+            });
+
+            let expected_after = expected_initial - advance;
+            assert_eq!(
+                TtlManagement::remaining_ttl(&env, key.clone()),
+                Some(expected_after)
+            );
+            assert_eq!(env.storage().persistent().get_ttl(&key), expected_after);
         });
     }
 }
